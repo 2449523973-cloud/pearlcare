@@ -1,0 +1,20 @@
+{
+  "name": "pearlcare-evolving-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node src/cli.js chat",
+    "ask": "node src/cli.js ask",
+    "feedback": "node src/cli.js feedback",
+    "evolve": "node src/cli.js evolve",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@evomap/evolver": "1.89.14",
+    "@evomap/gep-sdk": "1.5.0"
+  }
+}

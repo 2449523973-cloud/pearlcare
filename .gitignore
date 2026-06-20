@@ -1,0 +1,9 @@
+node_modules/
+.env
+memory/
+assets/gep/*.jsonl
+!.gitkeep
+.evolver/
+wjx-workbuddy-skills/
+*.pptx
+.DS_Store
