@@ -24,5 +24,31 @@ export function createApp({ env = process.env, cwd = process.cwd(), fetchImpl = 
   const resolvedKB = knowledgeBase || new KnowledgeBase({ dataDir: config.knowledge.dataDir });
   const resolvedOrch = orchestrator || new Orchestrator({ config, model: resolvedModel, proxy, hubClient: resolvedHub, store, evolver, knowledgeBase: resolvedKB });
   const agent = new PearlCareAgent({ config, model: resolvedModel, proxy, store, evolver, knowledgeBase: resolvedKB, orchestrator: resolvedOrch });
-  return { config, proxy, hubClient: resolvedHub, store, evolver, agent, knowledgeBase: resolvedKB, orchestrator: resolvedOrch };
+
+  // ── EvoMap Hub 心跳（每 5 分钟）──
+  let heartbeatTimer = null;
+  if (resolvedHub.available && resolvedHub.mode === 'direct') {
+    const HEARTBEAT_MS = 300_000; // 5 分钟
+    const runHeartbeat = async () => {
+      try {
+        const result = await resolvedHub.heartbeat();
+        if (result?.next_heartbeat_ms) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = setInterval(runHeartbeat, Math.min(result.next_heartbeat_ms, 300_000));
+        }
+      } catch { /* 心跳静默失败 */ }
+    };
+    runHeartbeat(); // 立即发送第一次
+    heartbeatTimer = setInterval(runHeartbeat, HEARTBEAT_MS);
+  }
+
+  // 返回 app 实例，附带清理函数
+  const app = { config, proxy, hubClient: resolvedHub, store, evolver, agent, knowledgeBase: resolvedKB, orchestrator: resolvedOrch };
+
+  // 优雅关闭
+  const cleanup = () => { if (heartbeatTimer) clearInterval(heartbeatTimer); };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+
+  return app;
 }

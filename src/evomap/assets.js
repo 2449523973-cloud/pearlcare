@@ -24,7 +24,7 @@ export function buildEvolutionBundle({ turn, humanRewrite, score = 1, tags = [],
       `优先复用经人工确认的表达：${humanRewrite.trim().slice(0, 500)}`,
     ],
     constraints: { max_files: 20, forbidden_paths: ['.git', 'node_modules', '.env'] },
-    validation: ['npm test'],
+    validation: ['node --test test/'],
     summary: `由 PearlCare 人工改写反馈提炼：${weakness}`,
   });
   const capsule = seal({
@@ -38,11 +38,11 @@ export function buildEvolutionBundle({ turn, humanRewrite, score = 1, tags = [],
     visibility: 'private', scope: ['pearlcare', 'customer_service'], cost_tier: 'cheap',
   });
   const event = seal({
-    type: 'EvolutionEvent', schema_version: SCHEMA_VERSION, id: `event_${turn.id}`, parent: null,
+    type: 'EvolutionEvent', schema_version: SCHEMA_VERSION, id: `event_${turn.id}`, parent: '',
     intent: score >= 0.8 ? 'optimize' : 'repair', signals: tags, genes_used: [gene.asset_id],
     mutation_id: `mutation_${turn.id}`, blast_radius: { files: 0, lines: 0 },
-    outcome: capsule.outcome, capsule_id: capsule.asset_id, source_type: 'user_authored', reused_asset_id: null,
-    env_fingerprint: null, validation_report_id: null,
+    outcome: capsule.outcome, capsule_id: capsule.asset_id, source_type: 'user_authored', reused_asset_id: '',
+    env_fingerprint: {}, validation_report_id: '',
     meta: { timestamp, before: turn.answer, after: humanRewrite.trim(), weakness },
     trigger_context: capsule.trigger_context,
   });

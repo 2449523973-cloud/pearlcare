@@ -124,9 +124,36 @@ export class EvoMapHubClient {
       messageType: 'hello',
       payload: { agent_name: 'PearlCare', agent_version: '0.1.0' },
     });
-    // hello 可以省略 sender_id
     delete envelope.sender_id;
     return this._hubPost('/a2a/hello', envelope);
+  }
+
+  /**
+   * 心跳 — 保持节点活跃，获取任务和事件通知
+   * 建议每 5 分钟调用一次
+   * @returns {{ available_tasks?: any[], pending_events?: any[], next_heartbeat_ms?: number } | null}
+   */
+  async heartbeat() {
+    if (this.mode !== 'direct') return null;
+    const envelope = buildEnvelope({
+      senderId: this.nodeId,
+      messageType: 'heartbeat',
+      payload: { status: 'alive' },
+    });
+    return this._hubPost('/a2a/heartbeat', envelope);
+  }
+
+  /**
+   * 发现机会 — 查询 Hub 上的可用任务、协作会话、生态缺口
+   */
+  async discover() {
+    if (this.mode !== 'direct') return null;
+    const envelope = buildEnvelope({
+      senderId: this.nodeId,
+      messageType: 'discover',
+      payload: {},
+    });
+    return this._hubPost('/a2a/discover', envelope);
   }
 
   // ── 内部方法 ──

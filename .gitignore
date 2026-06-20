@@ -6,4 +6,23 @@ assets/gep/*.jsonl
 .evolver/
 wjx-workbuddy-skills/
 *.pptx
+*.pdf
+*.docx
+*.doc
+*.xlsx
+*.xls
 .DS_Store
+微信图片_*
+【*
+_ *
+*副本*
+接线指南*
+智能客服*
+天骥*
+历史*
+pearlcare-deploy.tar.gz
+客服介绍数据合集包/
+客服售前、售后、技巧数据合集包/
+客服管理数据合集包/
+电商客服_副本 for claude/
+* for claude/
