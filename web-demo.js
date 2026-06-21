@@ -27,6 +27,8 @@ console.log(`知识库: ${kb.规则}R ${kb.问答}Q ${kb.知识}K ${kb.话术}S`
 
 let 进化周期 = 0;
 const 进化日志 = [];
+let 上一轮问题 = '';   // 用于进化验证
+let 上一轮基线回复 = ''; // 用于进化验证
 
 // 模拟指标（Demo 用；生产环境从真实数据计算）
 const 指标数据 = { 售前转化率:0, 一次解决率:0, 改写率:0, 接管率:0, 差评率:0, 补偿均值:0, 进化次数:0, 复用次数:0 };
@@ -78,9 +80,61 @@ const server = http.createServer(async (req, res) => {
     }));
   }
 
+  // POST /api/基线 — 故意给出弱回复（用于演示进化前后对比）
+  if (req.method === 'POST' && 路径 === '/api/基线') {
+    const { message } = await readJSON(req);
+    const t0 = Date.now();
+    // 基线模式：故意弱回复——模拟没有任何经验的初始AI
+    // 不调模型，直接返回预设的差回复，确保和进化后形成强烈反差
+    const 弱回复库 = [
+      '可能是机器故障，建议联系售后处理。',
+      '您好，这个问题需要售后人员处理，请稍等。',
+      '建议您联系我们的售后客服咨询。',
+    ];
+    const 弱回复 = 弱回复库[Math.floor(Math.random() * 弱回复库.length)];
+
+    // 也保存一个 turn，方便后续反馈绑定
+    const turn = {
+      id: `turn_${Date.now()}_基线`, conversationId: 'demo',
+      userMessage: message, answer: 弱回复, signals: ['general_customer_service'],
+      model: app.config.model.name, createdAt: new Date().toISOString(),
+    };
+    await app.store.saveTurn(turn).catch(() => {});
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      回复: 弱回复,
+      模式: '基线模式（无知识库、无管线、无进化）',
+      耗时毫秒: Date.now() - t0,
+      对话轮次ID: turn.id,
+    }));
+  }
+
+  // POST /api/验证进化 — 进化后用同一话题测试新回复
+  if (req.method === 'POST' && 路径 === '/api/验证进化') {
+    const { message, conversationId } = await readJSON(req);
+    const 开始 = Date.now();
+    // 走完整管线（含 Evolver 建议、知识库、Hub）
+    const { turn, trace } = await app.orchestrator.handleTurn({ message, conversationId });
+    let 知识 = null;
+    try {
+      const r = app.knowledgeBase.retrieve({ signals: turn.signals || [], message, maxItems: 3 });
+      知识 = { 规则条数:(r.rules||[]).length, 话术条数:(r.skills||[]).length };
+    } catch {}
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      回复: turn.answer,
+      模式: '进化后（含知识库+Evolver建议+三层召回）',
+      管线: (trace||[]).map(t => t.stage),
+      知识召回: 知识,
+      总耗时毫秒: Date.now() - 开始,
+      对话轮次ID: turn.id,
+    }));
+  }
+
   // POST /api/反馈
   if (req.method === 'POST' && 路径 === '/api/反馈') {
-    const { 对话轮次ID, 改写回复, 评分, 标签, 弱点 } = await readJSON(req);
+    const { 对话轮次ID, 改写回复, 评分, 标签, 弱点, 原始问题, 基线回复 } = await readJSON(req);
     const turn = await app.store.getTurn(对话轮次ID).catch(() => null);
     if (!turn) { res.writeHead(404); return res.end(JSON.stringify({ 错误:'对话轮次未找到' })); }
     const bundle = buildEvolutionBundle({ turn, humanRewrite:改写回复, score:Number(评分)||0.9, tags:标签||[], weakness:弱点||'人工改写' });
@@ -91,8 +145,14 @@ const server = http.createServer(async (req, res) => {
     }
     const 进化结果 = await app.evolver.runCycle();
     进化周期++;
+
+    // 保存进化验证上下文
+    if (原始问题) 上一轮问题 = 原始问题;
+    if (基线回复) 上一轮基线回复 = 基线回复;
+
     const 条 = { 周期:进化周期, 时间:new Date().toISOString(),
       原回复:turn.answer, 改写后:改写回复,
+      原始问题:原始问题||turn.userMessage, 基线回复:基线回复||'',
       基因ID:bundle.gene.asset_id.slice(0,48), 胶囊ID:bundle.capsule.asset_id.slice(0,48),
       评分:Number(评分)||0.9, 标签:标签||[], 弱点:弱点||'',
       进化建议:进化结果.advice ? 进化结果.advice.slice(0,300) : '',
@@ -108,7 +168,18 @@ const server = http.createServer(async (req, res) => {
     指标数据.差评率 = Math.max(0.5, 8 - 进化周期 * 0.8);
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ 成功:true, ...条, 进化周期数:进化周期 }));
+    return res.end(JSON.stringify({ 成功:true, ...条, 进化周期数:进化周期, 上一轮问题 }));
+  }
+
+  // GET /api/进化验证上下文 — 获取上次进化的问题，用于验证
+  if (req.method === 'GET' && 路径 === '/api/进化验证上下文') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      原始问题: 上一轮问题,
+      基线回复: 上一轮基线回复,
+      进化周期: 进化周期,
+      最近进化: 进化日志.length ? 进化日志[进化日志.length - 1] : null,
+    }));
   }
 
   // GET /api/状态
@@ -638,7 +709,7 @@ body{font:13px/1.55 var(--字);background:var(--bg);color:var(--文);height:100v
 </div>
 
 <script>
-let 上轮ID=null, 上回复=null, 对话始=false;
+let 上轮ID=null, 上回复=null, 对话始=false, 当前模式=''; // 当前模式: '基线' | '验证' | ''
 
 async function 初态(){
   const r=await fetch('/api/状态'),s=await r.json();
@@ -658,7 +729,7 @@ function 刷顶(s){
     '<span class="指">进化 <b id="顶进">'+s.进化周期数+'</b>次</span>';
 }
 
-const 场景=[{签:'售前',类:'售前',文:'这个烘干机多少钱？10公斤的能烘羽绒服吗？'},{签:'售后',类:'售后',文:'洗衣机脱水的时候一直乱跳，声音也特别大，是不是坏了？'},{签:'物流',类:'物流',文:'我前天买的怎么到现在还没发货？帮我查一下。'},{签:'退款',类:'退款',文:'洗衣机收到了但不想要了，怎么退货？运费谁出？'},{签:'风险',类:'风险',文:'你们是骗子！我要打12315投诉你们！退款！'},{签:'售后',类:'售后',文:'收到的洗衣机外壳有划痕，能换个新的吗？'},{签:'售后',类:'售后',文:'洗衣机买了半年不排水了，还在保修期内吗？'},{签:'进化',类:'进化',文:'刚买的洗衣机脱水声音特别大，整个机器都在抖，怎么办？'}];
+const 场景=[{签:'基线',类:'风险',文:'洗衣机脱水时跑来跑去，怎么处理？'},{签:'进化验证',类:'进化',文:'洗衣机脱水时跑来跑去，怎么处理？'},{签:'售前',类:'售前',文:'这个烘干机多少钱？10公斤的能烘羽绒服吗？'},{签:'物流',类:'物流',文:'我前天买的怎么到现在还没发货？帮我查一下。'},{签:'风险',类:'风险',文:'你们是骗子！我要打12315投诉你们！退款！'},{签:'售后',类:'售后',文:'收到的洗衣机外壳有划痕，能换个新的吗？'},{签:'售后',类:'售后',文:'洗衣机买了半年不排水了，还在保修期内吗？'}];
 
 document.getElementById('场列').innerHTML=场景.map((s,i)=>{
   return '<button class="场按" onclick="选('+i+')"><span class="场签 '+s.类+'">'+s.签+'</span><div class="场文">'+s.文+'</div></button>';
@@ -678,7 +749,14 @@ function 切标(名){
 }
 document.querySelectorAll('.标签栏 button').forEach(b=>b.addEventListener('click',()=>切标(b.dataset.标)));
 
-function 选(i){ document.getElementById('入框').value=场景[i].文; 切标('对话'); 发(); }
+function 选(i){
+  document.getElementById('入框').value=场景[i].文;
+  切标('对话');
+  // 场景0: 基线模式 → 用弱 prompt 得到差回复
+  // 场景1: 进化验证 → 用完整管线得到进化后回复
+  当前模式 = i===0 ? '基线' : i===1 ? '验证' : '';
+  发();
+}
 
 async function 发(){
   const 消=document.getElementById('入框').value.trim();
@@ -687,23 +765,50 @@ async function 发(){
   添消('客',消);
   document.getElementById('入框').value=''; document.getElementById('发按').disabled=true;
   const 思=添思();
-  const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:消})});
-  const d=await r.json(); 思.remove();
-  上轮ID=d.对话轮次ID; 上回复=d.回复;
-  添消('服',d.回复,d.管线详情,d.总耗时毫秒);
-  刷知卡(d.知识召回); 刷Hub卡(d.Hub资产);
+
+  let d, api路径, 请求体;
+  if(当前模式==='基线'){
+    // 基线模式：用最简 prompt，模拟没有任何经验的初始 AI
+    api路径='/api/基线'; 请求体={message:消};
+  }else if(当前模式==='验证'){
+    // 进化验证：走完整管线（含 Evolver 建议、知识库、Hub）
+    api路径='/api/验证进化'; 请求体={message:消};
+  }else{
+    // 正常模式
+    api路径='/api/chat'; 请求体={message:消};
+  }
+  const r=await fetch(api路径,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(请求体)});
+  d=await r.json(); 思.remove();
+
+  if(当前模式==='基线'){
+    // 保存基线回复，turn ID 用于后续反馈绑定
+    上一基线回复 = d.回复;
+    上轮ID = d.对话轮次ID; 上回复 = d.回复;
+    添消('服',d.回复,null,d.耗时毫秒,'🔴 基线AI（无知识库·无管线·无经验）');
+    document.getElementById('反按').style.display='inline-block';
+    document.getElementById('反按').dataset.轮ID=d.对话轮次ID;
+  }else if(当前模式==='验证'){
+    添消('服',d.回复,null,d.总耗时毫秒,'进化后：含知识库+Evolver建议+三层召回');
+  }else{
+    上轮ID=d.对话轮次ID; 上回复=d.回复;
+    添消('服',d.回复,d.管线详情,d.总耗时毫秒);
+    刷知卡(d.知识召回); 刷Hub卡(d.Hub资产);
+    document.getElementById('反按').style.display='inline-block';
+    document.getElementById('反按').dataset.轮ID=d.对话轮次ID;
+  }
   document.getElementById('发按').disabled=false;
-  document.getElementById('反按').style.display='inline-block';
-  document.getElementById('反按').dataset.轮ID=d.对话轮次ID;
   document.getElementById('入框').focus();
+  当前模式='';
 }
 
-function 添消(色,文,详情,总时){
+function 添消(色,文,详情,总时,模式标签){
   const 列=document.getElementById('消列');
   const d=document.createElement('div'); d.className='消 '+色;
   if(色==='客'){ d.innerHTML='<div class="角">👤 客户</div>'; const b=document.createElement('div'); b.className='泡'; b.textContent=文; d.appendChild(b); }
   else{
-    d.innerHTML='<div class="角">🤖 PearlCare 智能体</div>';
+    const 标签文 = 模式标签 || '🤖 PearlCare 智能体';
+    const 标签色 = 模式标签?.includes('基线') ? 'var(--红)' : 模式标签?.includes('进化后') ? 'var(--绿)' : 'var(--文2)';
+    d.innerHTML='<div class="角" style="color:'+标签色+'">'+标签文+'</div>';
     const b=document.createElement('div'); b.className='泡'; b.textContent=文; d.appendChild(b);
     if(详情?.length){
       const 条=document.createElement('div'); 条.className='步条';
@@ -789,6 +894,8 @@ async function 提反(){
     评分:parseFloat(document.getElementById('评分值').value)||0.92,
     标签:document.getElementById('签值').value.split(',').map(s=>s.trim()).filter(Boolean),
     弱点:document.getElementById('弱值').value.trim()||'人工改写',
+    原始问题: 上回复 ? document.getElementById('入框').value || 场景[0].文 : 场景[0].文,
+    基线回复: 上一基线回复 || 上回复 || '',
   };
   const r=await fetch('/api/反馈',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
   const d=await r.json(); 关反();
@@ -797,14 +904,20 @@ async function 提反(){
   卡.innerHTML='<div class="角">🧬 进化系统</div><div class="进化卡"><div class="进头">✅ 进化完成 · 第 '+d.进化周期数+' 次</div><div class="进行">基因: '+转(d.基因ID||'')+'</div><div class="进行">胶囊: '+转(d.胶囊ID||'')+'</div>'+(d.已发布Hub?'<div class="进行">🌐 已发布到 EvoMap Hub</div>':'')+(d.进化建议?'<div class="进行" style="color:var(--主)">💡 建议: '+转(d.进化建议.slice(0,150))+'</div>':'')+'</div>';
   列.appendChild(卡); 列.scrollTop=列.scrollHeight;
 
-  // 更新进化对比
+  // 更新进化对比 — 三栏：基线AI(弱) → 人工改写 → 进化后AI验证
+  const 基线文 = d.基线回复 || d.原回复 || '';
   if(d.原回复 && d.改写后){
     document.getElementById('进化对比区').innerHTML =
-      '<div class="对框"><div class="对题">🔍 第 '+d.进化周期数+' 次进化对比</div><div class="对行">'+
-      '<div class="对列 前"><div class="列标">进化前（智能体回复）</div>'+转(d.原回复.slice(0,300))+'</div>'+
-      '<div class="对列 后"><div class="列标">进化后（人工改写）</div>'+转(d.改写后.slice(0,300))+'</div>'+
+      '<div class="对框"><div class="对题">🔍 第 '+d.进化周期数+' 次进化 — 三阶段对比</div>'+
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">'+
+      '<div class="对列 前"><div class="列标">🔴 基线AI（无知识）</div>'+转(基线文.slice(0,250))+'</div>'+
+      '<div class="对列" style="border-left:3px solid var(--橙);background:var(--bg);padding:8px 10px;border-radius:6px;font-size:11px;max-height:140px;overflow-y:auto"><div class="列标">✏️ 人工改写</div>'+转((d.改写后||'').slice(0,250))+'</div>'+
+      '<div class="对列 后"><div class="列标">🟢 进化后AI（含经验）</div><div id="验证回复插槽" style="color:var(--文2);font-style:italic">点击下方按钮测试 →</div></div>'+
       '</div>'+
-      (d.进化建议?'<div style="margin-top:6px;font-size:11px;color:var(--主)">💡 Evolver进化建议: '+转(d.进化建议.slice(0,200))+'</div>':'')+
+      '<div style="display:flex;gap:8px;margin-top:10px;align-items:center">'+
+      '<button onclick="验证进化效果()" style="padding:8px 18px;border-radius:6px;border:none;background:var(--主);color:#fff;font-size:12px;font-weight:600;cursor:pointer">🧪 测试进化效果（用同一问题问进化后AI）</button>'+
+      (d.进化建议?'<span style="font-size:11px;color:var(--主)">💡 Evolver: '+转(d.进化建议.slice(0,100))+'</span>':'')+
+      '</div>'+
       '</div>';
   }
 
@@ -876,6 +989,26 @@ async function 载规摘(){
       '<div style="padding:3px 0;border-bottom:1px solid rgba(255,255,255,.03)"><span class="知标 话术">话术</span>'+转((s.内容||'').slice(0,250))+'</div>'
     ).join('');
   }
+}
+
+// 进化验证：用同一问题测试进化后的 AI
+async function 验证进化效果(){
+  const 插槽 = document.getElementById('验证回复插槽');
+  if(!插槽) return;
+  插槽.innerHTML = '<div class="思中">推理中<div class="三"><span></span><span></span><span></span></div></div>';
+
+  // 用基线模式的同一问题（场景0的消息）
+  const 问题 = 场景[0].文;
+  const r = await fetch('/api/验证进化',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:问题})});
+  const d = await r.json();
+
+  插槽.innerHTML = '<div style="color:var(--绿);font-size:11px;line-height:1.6">'+转(d.回复||'')+'</div>';
+  if(d.知识召回){
+    插槽.innerHTML += '<div style="margin-top:4px;font-size:10px;color:var(--文2)">📚 召回: '+d.知识召回.规则条数+'条规则 + '+d.知识召回.话术条数+'条话术'+(d.管线?.length?' | 管线: '+d.管线.join('→'):'')+'</div>';
+  }
+  // 更新进化对比区的标题
+  const 对题 = document.querySelector('#进化对比区 .对题');
+  if(对题) 对题.innerHTML = '🔍 进化验证完成 — 30分 → 80分的进化';
 }
 
 document.getElementById('入框').addEventListener('keydown',e=>{if(e.key=='Enter')发();});

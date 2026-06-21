@@ -11,7 +11,9 @@
     "ask": "node src/cli.js ask",
     "feedback": "node src/cli.js feedback",
     "evolve": "node src/cli.js evolve",
-    "test": "node --test"
+    "test": "node --test",
+    "publish-please": "publish-please",
+    "prepublishOnly": "publish-please guard"
   },
   "dependencies": {
     "@evomap/evolver": "1.89.14",
